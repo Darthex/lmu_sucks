@@ -1,0 +1,31 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/config",
+    "crates/ffb",
+    "crates/telemetry",
+    "crates/wheel-io",
+]
+
+[workspace.package]
+edition = "2024"
+
+[package]
+name = "lmu_sucks"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+config = { path = "crates/config" }
+ffb = { path = "crates/ffb" }
+telemetry = { path = "crates/telemetry" }
+wheel-io = { path = "crates/wheel-io" }
+clap = { version = "4", features = ["derive"] }
+anyhow = "1"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+ctrlc = "3"
+
+[dependencies.windows]
+version = "0.61"
+features = ["Win32_Media"]

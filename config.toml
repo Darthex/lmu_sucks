@@ -1,0 +1,27 @@
+sim_backend = "auto"
+
+[ffb_lmu]
+# wheel_rated_torque_nm/strength pulled from the fork app's live Settings.xml
+# (C:\Users\mrhar\Documents\MarvinsALMUA Refactored\Settings.xml): RacingWheelWheelForce=2.9,
+# RacingWheelStrength=0.11 -> RacingWheelMaxForce = WheelForce/Strength = 26.363636... Nm.
+# Detail boost/bias/output min/max/curve also pulled from the same file for a 1:1 comparison.
+algorithm = "detailbooster"
+wheel_rated_torque_nm = 2.9
+strength = 0.11
+output_curve = 1.0
+output_min = 0.1
+output_max = 1.0
+detail_boost = 0.20080195
+detail_boost_bias = 0.1
+
+[ffb_acc]
+# ACC's final_ff is already normalized by the game itself, so
+# wheel_rated_torque_nm stays at 1.0 here — strength is the knob to use.
+algorithm = "detailbooster"
+wheel_rated_torque_nm = 1.0
+strength = 1.0
+output_curve = 1.0
+output_min = 0.0
+output_max = 1.0
+detail_boost = 0.5
+detail_boost_bias = 0.7
