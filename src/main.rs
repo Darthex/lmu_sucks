@@ -33,6 +33,16 @@ struct Cli {
     wheel_test: bool,
 
     #[arg(long)]
+    wheel_axis_test: bool,
+
+    /// Tracks peak steering torque/final_ff for a while and suggests a
+    /// max_force_nm value for config.toml. Doesn't touch the wheel or your
+    /// config file — go drive normally (including a few hard corners) while
+    /// it runs, then copy the suggested wheel_rated_torque_nm over.
+    #[arg(long)]
+    calibrate: bool,
+
+    #[arg(long)]
     device: Option<String>,
 }
 
@@ -61,6 +71,28 @@ fn main() -> Result<()> {
         return Ok(());
     }
 
+    if cli.wheel_axis_test {
+        let device = wheel_io::WheelDevice::open(app_config.device_name_filter.as_deref())?;
+        tracing::info!(device = device.product_name(), "opened device — turn the wheel by hand for 10s");
+
+        let start = std::time::Instant::now();
+        let mut last_position = device.poll_axis()?;
+        let mut last_instant = std::time::Instant::now();
+
+        while start.elapsed() < std::time::Duration::from_secs(10) {
+            let position = device.poll_axis()?;
+            let dt = last_instant.elapsed().as_secs_f32();
+            let velocity = if dt > 0.0 { (position - last_position) / dt } else { 0.0 };
+            last_position = position;
+            last_instant = std::time::Instant::now();
+
+            tracing::info!(position, velocity, "axis");
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+
+        return Ok(());
+    }
+
     if cli.acc_test {
         run_telemetry_test("ACC", telemetry::AccBackend::new());
         return Ok(());
@@ -68,6 +100,11 @@ fn main() -> Result<()> {
 
     if cli.lmu_test {
         run_telemetry_test("LMU", telemetry::LmuBackend::new());
+        return Ok(());
+    }
+
+    if cli.calibrate {
+        run_calibration(app_config.sim_backend);
         return Ok(());
     }
 
@@ -111,8 +148,9 @@ fn run_ffb_pipeline(app_config: &AppConfig) -> Result<()> {
     let ffb_handle = {
         let ffb_lmu = app_config.ffb_lmu.clone();
         let ffb_acc = app_config.ffb_acc.clone();
+        let steering_effects = app_config.steering_effects.clone();
         let running = running.clone();
-        thread::spawn(move || ffb_loop(wheel, ffb_lmu, ffb_acc, latest, running))
+        thread::spawn(move || ffb_loop(wheel, ffb_lmu, ffb_acc, steering_effects, latest, running))
     };
 
     tracing::info!("running — Ctrl+C to stop");
@@ -192,6 +230,7 @@ fn ffb_loop(
     wheel: wheel_io::WheelDevice,
     ffb_lmu: config::FfbConfig,
     ffb_acc: config::FfbConfig,
+    steering_effects_cfg: config::SteeringEffectsConfig,
     latest: Arc<Mutex<Option<(ActiveSim, telemetry::TelemetrySnapshot, u64)>>>,
     running: Arc<AtomicBool>,
 ) {
@@ -199,13 +238,17 @@ fn ffb_loop(
     let mut history = ffb::TorqueHistory::new();
     let mut current_sim: Option<ActiveSim> = None;
     let mut last_seq: Option<u64> = None;
+    let mut last_wheel_position: Option<f32> = None;
     let tick = Duration::from_millis(2);
     let mut last_log = Instant::now();
+    let mut last_tick = Instant::now();
     let start = Instant::now();
 
     while running.load(Ordering::SeqCst) {
         let snapshot = *latest.lock().unwrap();
         let now_ms = start.elapsed().as_secs_f64() * 1000.0;
+        let dt_seconds = last_tick.elapsed().as_secs_f32();
+        last_tick = Instant::now();
 
         match snapshot {
             Some((sim, snapshot, seq)) => {
@@ -227,7 +270,63 @@ fn ffb_loop(
                 };
 
                 let interpolated_signal = history.sample(now_ms);
-                let torque = ffb::compute_torque(interpolated_signal, cfg, &mut state);
+                let latest_signal = history.latest();
+                let base_torque = ffb::compute_torque(interpolated_signal, latest_signal, cfg, &mut state);
+
+                let steering_effects = ffb::compute_steering_effects(
+                    &ffb::SteeringEffectsInput {
+                        steering_angle_rad: snapshot.steering_angle,
+                        speed_mps: snapshot.speed_mps,
+                        yaw_rate_rad_s: snapshot.yaw_rate,
+                        velocity_x: snapshot.velocity_x,
+                        velocity_y: snapshot.velocity_y,
+                        lat_accel_mps2: snapshot.lat_accel_mps2,
+                    },
+                    &steering_effects_cfg,
+                );
+
+                let max_shock_velocity = [
+                    snapshot.cf_shock_velocity,
+                    snapshot.cr_shock_velocity,
+                    snapshot.lf_shock_velocity,
+                    snapshot.lr_shock_velocity,
+                    snapshot.rf_shock_velocity,
+                    snapshot.rr_shock_velocity,
+                ]
+                .into_iter()
+                .fold(0.0f32, |max, v| max.max(v.abs()));
+
+                let wheel_position = wheel.poll_axis().unwrap_or(0.0);
+                let wheel_velocity = match last_wheel_position {
+                    Some(previous) if dt_seconds > 0.0 => (wheel_position - previous) / dt_seconds,
+                    _ => 0.0,
+                };
+                last_wheel_position = Some(wheel_position);
+
+                let torque = ffb::apply_force_layers(
+                    base_torque,
+                    &ffb::ForceLayersInput {
+                        dt_seconds,
+                        speed_mps: snapshot.speed_mps,
+                        gear: snapshot.gear,
+                        abs_active: snapshot.abs_active,
+                        long_accel_mps2: snapshot.long_accel_mps2,
+                        lat_accel_mps2: snapshot.lat_accel_mps2,
+                        yaw_rate_rad_s: snapshot.yaw_rate,
+                        velocity_y: snapshot.velocity_y,
+                        max_shock_velocity,
+                        steering_effects,
+                        steering_angle_rad: snapshot.steering_angle,
+                        steering_angle_max_rad: snapshot.steering_angle_max,
+                        is_on_track: snapshot.is_on_track,
+                        is_lmu: sim == ActiveSim::Lmu,
+                        wheel_position,
+                        wheel_velocity,
+                    },
+                    cfg,
+                    &steering_effects_cfg,
+                    &mut state,
+                );
 
                 if let Err(error) = wheel.set_torque(torque) {
                     tracing::error!(%error, "failed to update wheel torque");
@@ -236,9 +335,14 @@ fn ffb_loop(
                 if last_log.elapsed() > Duration::from_millis(100) {
                     tracing::debug!(
                         torque,
+                        base_torque,
                         interpolated_signal,
+                        latest_signal,
                         raw_signal = snapshot.steering_torque_nm,
                         speed_mps = snapshot.speed_mps,
+                        understeer = steering_effects.understeer,
+                        oversteer = steering_effects.oversteer,
+                        seat_of_pants = steering_effects.seat_of_pants,
                         sim = ?sim,
                         "ffb tick"
                     );
@@ -274,11 +378,77 @@ fn run_telemetry_test(sim_name: &str, mut backend: impl telemetry::SimBackend) {
                 steer_angle_max = snapshot.steering_angle_max,
                 on_track = snapshot.is_on_track,
                 dt_ms = snapshot.delta_seconds * 1000.0,
+                velocity_x = snapshot.velocity_x,
+                velocity_y = snapshot.velocity_y,
+                long_accel_g = snapshot.long_accel_mps2 / 9.80665,
+                lat_accel_g = snapshot.lat_accel_mps2 / 9.80665,
+                yaw_rate = snapshot.yaw_rate,
+                abs_active = snapshot.abs_active,
+                gear = snapshot.gear,
+                lf_shock_vel = snapshot.lf_shock_velocity,
+                rf_shock_vel = snapshot.rf_shock_velocity,
+                lr_shock_vel = snapshot.lr_shock_velocity,
+                rr_shock_vel = snapshot.rr_shock_velocity,
                 "telemetry"
             ),
             None if backend.is_connected() => tracing::info!("connected, waiting for player to be in a car"),
             None => tracing::warn!(sim = sim_name, "not detected (is it running?)"),
         }
         std::thread::sleep(std::time::Duration::from_millis(200));
+    }
+}
+
+/// Tracks peak raw signal magnitude for 30s against whichever backend(s)
+/// `sim_backend` selects (both, for `Auto`) and prints a suggested
+/// `max_force_nm` for each sim seen. Doesn't touch the wheel or write to
+/// config.toml — purely informational.
+fn run_calibration(sim_backend: SimBackendKind) {
+    use telemetry::SimBackend;
+
+    let mut lmu = matches!(sim_backend, SimBackendKind::Lmu | SimBackendKind::Auto).then(telemetry::LmuBackend::new);
+    let mut acc = matches!(sim_backend, SimBackendKind::Acc | SimBackendKind::Auto).then(telemetry::AccBackend::new);
+
+    let mut lmu_tracker = ffb::PeakTorqueTracker::new();
+    let mut acc_tracker = ffb::PeakTorqueTracker::new();
+
+    tracing::info!("calibrating for 30s — drive normally, including a few hard corners/braking zones (Ctrl+C to stop early)");
+
+    let start = Instant::now();
+    let mut last_log = Instant::now();
+
+    while start.elapsed() < Duration::from_secs(30) {
+        if let Some(backend) = lmu.as_mut()
+            && let Some(snapshot) = backend.poll()
+        {
+            lmu_tracker.update(snapshot.steering_torque_nm);
+        }
+
+        if let Some(backend) = acc.as_mut()
+            && let Some(snapshot) = backend.poll()
+        {
+            acc_tracker.update(snapshot.steering_torque_nm);
+        }
+
+        if last_log.elapsed() > Duration::from_secs(2) {
+            tracing::info!(lmu_peak = lmu_tracker.peak(), acc_peak = acc_tracker.peak(), "calibrating...");
+            last_log = Instant::now();
+        }
+
+        thread::sleep(Duration::from_millis(16));
+    }
+
+    if lmu.is_some() {
+        tracing::info!(
+            peak_nm = lmu_tracker.peak(),
+            suggested_max_force_nm = lmu_tracker.suggested_max_force_nm(0.1),
+            "LMU calibration done — set ffb_lmu.wheel_rated_torque_nm/strength in config.toml so wheel_rated_torque_nm/strength equals this suggested value"
+        );
+    }
+    if acc.is_some() {
+        tracing::info!(
+            peak_final_ff = acc_tracker.peak(),
+            suggested_max_force_nm = acc_tracker.suggested_max_force_nm(0.1),
+            "ACC calibration done — set ffb_acc.wheel_rated_torque_nm/strength in config.toml so wheel_rated_torque_nm/strength equals this suggested value"
+        );
     }
 }

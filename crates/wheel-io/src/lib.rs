@@ -8,7 +8,8 @@ use anyhow::{Context, Result};
 use windows::core::{w, Interface, BOOL, GUID, PCWSTR};
 use windows::Win32::Devices::HumanInterfaceDevice::{
     DirectInput8Create, DICONSTANTFORCE, DIDATAFORMAT, DIDEVICEINSTANCEW, DIEFFECT,
-    IDirectInput8W, IDirectInputDevice8W, IDirectInputEffect, DIOBJECTDATAFORMAT,
+    IDirectInput8W, IDirectInputDevice8W, IDirectInputEffect, DIOBJECTDATAFORMAT, DIPROPHEADER,
+    DIPROPRANGE,
 };
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -28,6 +29,8 @@ pub struct WheelDevice {
     device: IDirectInputDevice8W,
     effect: IDirectInputEffect,
     product_name: String,
+    axis_min: i32,
+    axis_max: i32,
 }
 
 // SAFETY: the underlying IDirectInputDevice8W/IDirectInputEffect COM objects
@@ -120,6 +123,21 @@ impl WheelDevice {
                 .SetDataFormat(&mut data_format)
                 .context("IDirectInputDevice8::SetDataFormat failed")?;
 
+            let mut axis_range = DIPROPRANGE {
+                diph: DIPROPHEADER {
+                    dwSize: size_of::<DIPROPRANGE>() as u32,
+                    dwHeaderSize: size_of::<DIPROPHEADER>() as u32,
+                    dwObj: 0, // byte offset of the X axis in our data format
+                    dwHow: DIPH_BYOFFSET,
+                },
+                lMin: -32768,
+                lMax: 32767,
+            };
+            device
+                .GetProperty(DIPROP_RANGE as *const GUID, &mut axis_range.diph)
+                .context("IDirectInputDevice8::GetProperty(DIPROP_RANGE) failed")?;
+            let (axis_min, axis_max) = (axis_range.lMin, axis_range.lMax);
+
             let hwnd = create_message_window(hinstance).context("creating hidden window for DirectInput")?;
             device
                 .SetCooperativeLevel(hwnd, DISCL_EXCLUSIVE | DISCL_BACKGROUND)
@@ -159,6 +177,8 @@ impl WheelDevice {
                 device,
                 effect,
                 product_name: chosen.product_name.clone(),
+                axis_min,
+                axis_max,
             })
         }
     }
@@ -180,6 +200,33 @@ impl WheelDevice {
             self.effect.SetParameters(&mut effect_params, DIEP_TYPESPECIFICPARAMS)?;
         }
         Ok(())
+    }
+
+    /// Returns the wheel's current X-axis position, normalized to -1.0..1.0
+    /// using the axis range queried at `open()` time. Does not track
+    /// velocity itself — callers with their own tick timing (like
+    /// `ffb_loop`) derive that from consecutive positions and their own
+    /// delta time.
+    pub fn poll_axis(&self) -> Result<f32> {
+        unsafe {
+            // Some drivers return an error here for non-buffered devices;
+            // that's expected and harmless, so it's intentionally ignored
+            // rather than propagated.
+            let _ = self.device.Poll();
+
+            let mut raw_x: i32 = 0;
+            self.device
+                .GetDeviceState(size_of::<i32>() as u32, &mut raw_x as *mut i32 as *mut c_void)
+                .context("IDirectInputDevice8::GetDeviceState failed")?;
+
+            let range = (self.axis_max - self.axis_min) as f32;
+            if range <= 0.0 {
+                return Ok(0.0);
+            }
+
+            let normalized = ((raw_x - self.axis_min) as f32 / range) * 2.0 - 1.0;
+            Ok(normalized.clamp(-1.0, 1.0))
+        }
     }
 }
 

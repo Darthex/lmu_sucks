@@ -27,6 +27,16 @@ pub const DI8DEVCLASS_GAMECTRL: u32 = 4;
 
 pub const DIRECTINPUT_VERSION: u32 = 0x0800;
 
+// DirectInput property IDs are small integers reinterpreted as GUID
+// pointers (the `MAKEDIPROP` macro in dinput.h), not real GUIDs — never
+// dereferenced, just passed through to Get/SetProperty by value.
+pub const DIPROP_RANGE: usize = 4;
+
+// IDirectInputDevice8::GetProperty/SetProperty DIPROPHEADER.dwHow. NOTE: 2 is
+// DIPH_BYID, not this one — same easy-mixup shape as the DISCL_*/DIEP_*
+// constants that were also wrong at first; double-checked against dinput.h.
+pub const DIPH_BYOFFSET: u32 = 0x0000_0001;
+
 pub const GUID_XAXIS: GUID = GUID::from_values(
     0xA36D_02E0,
     0xC9F3,

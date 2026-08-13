@@ -21,15 +21,25 @@ const MAX_VEHICLE_INDEX: u8 = 104;
 const VEHICLE_DELTA_TIME_OFFSET: usize = 4;
 const VEHICLE_ELAPSED_TIME_OFFSET: usize = 12;
 const VEHICLE_LOCAL_VELOCITY_OFFSET: usize = 184;
+const VEHICLE_LOCAL_ACCELERATION_OFFSET: usize = 208;
+const VEHICLE_LOCAL_ROTATION_Y_OFFSET: usize = 304 + 8;
+const VEHICLE_GEAR_OFFSET: usize = 352;
 const VEHICLE_STEERING_OFFSET: usize = 404;
 const VEHICLE_STEERING_SHAFT_TORQUE_OFFSET: usize = 452;
 const VEHICLE_PHYSICAL_STEERING_WHEEL_RANGE_OFFSET: usize = 692;
+const VEHICLE_ABS_ACTIVE_OFFSET: usize = 746;
+const VEHICLE_WHEEL_ARRAY_OFFSET: usize = 848;
+const VEHICLE_WHEEL_SIZE: usize = 260;
+
+const WHEEL_SUSPENSION_DEFLECTION_OFFSET: usize = 0;
 
 pub struct LmuBackend {
     view: Option<SharedMemoryView>,
     connected: bool,
     last_session_time: Option<f64>,
     last_session_time_change: Instant,
+    last_wheel_suspension_deflections: [f32; 4],
+    last_wheel_suspension_deflections_valid: bool,
 }
 
 impl LmuBackend {
@@ -39,8 +49,44 @@ impl LmuBackend {
             connected: false,
             last_session_time: None,
             last_session_time_change: Instant::now(),
+            last_wheel_suspension_deflections: [0.0; 4],
+            last_wheel_suspension_deflections_valid: false,
         }
     }
+
+}
+
+/// Reads and differentiates suspension deflection for all 4 corners (wheel
+/// index convention: 0=LF, 1=RF, 2=LR, 3=RR, matching the original app's
+/// `ReadWheelStates`). Returns raw per-corner shock velocities; callers
+/// derive axle averages themselves. A free function (not a `&mut self`
+/// method) so the caller can hold `view` (borrowed from `self.view`)
+/// alongside these `&mut` state fields without a borrow conflict.
+fn read_corner_shock_velocities(
+    view: &SharedMemoryView,
+    vehicle_offset: usize,
+    delta_seconds: f32,
+    last_deflections: &mut [f32; 4],
+    last_valid: &mut bool,
+) -> [f32; 4] {
+    let mut velocities = [0.0f32; 4];
+
+    for (wheel_index, velocity) in velocities.iter_mut().enumerate() {
+        let wheel_offset = vehicle_offset + VEHICLE_WHEEL_ARRAY_OFFSET + wheel_index * VEHICLE_WHEEL_SIZE;
+        // SAFETY: offset ported from the original C# backend's verified
+        // offset table (see docs/ARCHITECTURE.md).
+        let deflection = unsafe { view.read_at::<f64>(wheel_offset + WHEEL_SUSPENSION_DEFLECTION_OFFSET) } as f32;
+
+        if *last_valid && delta_seconds > 0.0 {
+            *velocity = (deflection - last_deflections[wheel_index]) / delta_seconds;
+        }
+
+        last_deflections[wheel_index] = deflection;
+    }
+
+    *last_valid = true;
+
+    velocities
 }
 
 impl Default for LmuBackend {
@@ -52,6 +98,10 @@ impl Default for LmuBackend {
 impl SimBackend for LmuBackend {
     fn connect(&mut self) -> anyhow::Result<()> {
         Ok(())
+    }
+
+    fn is_connected(&self) -> bool {
+        self.connected
     }
 
     fn poll(&mut self) -> Option<TelemetrySnapshot> {
@@ -124,6 +174,28 @@ impl SimBackend for LmuBackend {
         let velocity_y = -local_velocity_x;
         let speed_mps = (velocity_x * velocity_x + velocity_y * velocity_y).sqrt();
 
+        let local_accel_x = unsafe { view.read_at::<f64>(vehicle_offset + VEHICLE_LOCAL_ACCELERATION_OFFSET) } as f32;
+        let local_accel_y = unsafe { view.read_at::<f64>(vehicle_offset + VEHICLE_LOCAL_ACCELERATION_OFFSET + 8) } as f32;
+        let local_accel_z = unsafe { view.read_at::<f64>(vehicle_offset + VEHICLE_LOCAL_ACCELERATION_OFFSET + 16) } as f32;
+        let long_accel_mps2 = -local_accel_z;
+        let lat_accel_mps2 = -local_accel_x;
+        let vert_accel_mps2 = local_accel_y;
+
+        let yaw_rate = unsafe { view.read_at::<f64>(vehicle_offset + VEHICLE_LOCAL_ROTATION_Y_OFFSET) } as f32;
+
+        let gear: i32 = unsafe { view.read_at(vehicle_offset + VEHICLE_GEAR_OFFSET) };
+        let abs_active: u8 = unsafe { view.read_at(vehicle_offset + VEHICLE_ABS_ACTIVE_OFFSET) };
+
+        let [lf, rf, lr, rr] = read_corner_shock_velocities(
+            view,
+            vehicle_offset,
+            delta_seconds,
+            &mut self.last_wheel_suspension_deflections,
+            &mut self.last_wheel_suspension_deflections_valid,
+        );
+        let cf_shock_velocity = (lf + rf) * 0.5;
+        let cr_shock_velocity = (lr + rr) * 0.5;
+
         let parking_fade =
             ((speed_mps - PARKING_TORQUE_START_SPEED) / (PARKING_TORQUE_FULL_SPEED - PARKING_TORQUE_START_SPEED)).clamp(0.0, 1.0);
         steering_torque_nm *= parking_fade;
@@ -132,14 +204,24 @@ impl SimBackend for LmuBackend {
             delta_seconds,
             steering_torque_nm,
             speed_mps,
+            velocity_x,
+            velocity_y,
             steering_angle,
             steering_angle_max,
             session_time,
             is_on_track: true,
+            long_accel_mps2,
+            lat_accel_mps2,
+            vert_accel_mps2,
+            yaw_rate,
+            abs_active: abs_active != 0,
+            gear,
+            cf_shock_velocity,
+            cr_shock_velocity,
+            lf_shock_velocity: lf,
+            lr_shock_velocity: lr,
+            rf_shock_velocity: rf,
+            rr_shock_velocity: rr,
         })
-    }
-
-    fn is_connected(&self) -> bool {
-        self.connected
     }
 }

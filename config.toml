@@ -1,18 +1,73 @@
 sim_backend = "auto"
 
 [ffb_lmu]
-# wheel_rated_torque_nm/strength pulled from the fork app's live Settings.xml
-# (C:\Users\mrhar\Documents\MarvinsALMUA Refactored\Settings.xml): RacingWheelWheelForce=2.9,
-# RacingWheelStrength=0.11 -> RacingWheelMaxForce = WheelForce/Strength = 26.363636... Nm.
-# Detail boost/bias/output min/max/curve also pulled from the same file for a 1:1 comparison.
+# Every value below is ported from the fork app's live Settings.xml
+# (C:\Users\mrhar\Documents\MarvinsALMUA Refactored\Settings.xml) -- not from
+# the per-car ContextSettingsDictionary history (which drifts slightly per
+# car, e.g. 0.1 vs 0.11 Strength) but from the single top-level "live" block
+# that carries ContextSwitches/button-mapping metadata for every field, i.e.
+# the actual current value regardless of which car/track you're on.
+# RacingWheelMaxForce = WheelForce/Strength = 2.9/0.1 = 29 Nm (this file
+# literally caches that computed value too: RacingWheelMaxForce=29).
+#
+# No equivalent here for RacingWheelPredictionMode/PredictionBlend
+# (PredictK1/PredictK2, 0.35): in the original source (Components/
+# RacingWheel.cs), that predictor only ever runs on iRacing's native 360Hz
+# telemetry stream. LMU takes a completely different branch
+# (GetLatestLmuTorqueSample/SampleLmuTorqueHistory) that never touches it --
+# so it's not a missing LMU feature, it's dead config for LMU in the original
+# app too. Our TorqueHistory ring buffer is the actual LMU-side equivalent,
+# already ported.
 algorithm = "detailbooster"
 wheel_rated_torque_nm = 2.9
-strength = 0.11
+strength = 0.1
 output_curve = 1.0
 output_min = 0.1
 output_max = 1.0
-detail_boost = 0.20080195
+enable_soft_limiter = true
+detail_boost = 0.5
 detail_boost_bias = 0.1
+
+# Multiplies output while parked/stationary. RacingWheelParkedStrength=0.1 in
+# the original -> force is cut to 10% while stopped.
+parked_strength = 0.1
+
+# Viscous drag opposing wheel motion. Original has zero drag while racing
+# (RacingWheelFriction=0) and light drag while parked
+# (RacingWheelParkedFriction=0.1) -- drag is a "hold the wheel still" aid at
+# a stop, not a driving-feel effect, in your tuned setup.
+friction = 0.0
+parked_friction = 0.1
+
+# Pulls the wheel toward center. RacingWheelWheelCenteringStrength=0.75, but
+# RacingWheelCenterWheelWhileRacing=false / CenterWheelWhileParked=true means
+# it only self-centers when stopped, not while actively driving.
+wheel_centering_strength = 0.75
+center_while_racing = false
+center_while_parked = true
+
+# RacingWheelSoftLockStrength=0.25 (soft end-stop resistance near lock).
+soft_lock_strength = 0.25
+
+# RacingWheelStraightLineStability=1 (full strength) in the live block --
+# I'd missed this field on the first pass through Settings.xml and wrongly
+# left it at 0/off.
+straight_line_stability = 1.0
+
+# RacingWheelGearChangeVibrateStrength=0.1, RacingWheelABSVibrateStrength=0.1.
+gear_change_vibrate_strength = 0.1
+abs_vibrate_strength = 0.1
+
+# RacingWheelCrashProtection{Duration,ForceReduction,LongitudalGForce,LateralGForce}.
+crash_protection_duration_s = 1.0
+crash_protection_force_reduction = 0.95
+crash_protection_longitudinal_g_threshold = 8.0
+crash_protection_lateral_g_threshold = 6.0
+
+# RacingWheelCurbProtection{Duration,ForceReduction,ShockVelocity}.
+curb_protection_duration_s = 0.1
+curb_protection_force_reduction = 0.75
+curb_protection_shock_velocity_threshold = 0.5
 
 [ffb_acc]
 # ACC's final_ff is already normalized by the game itself, so
@@ -23,5 +78,65 @@ strength = 1.0
 output_curve = 1.0
 output_min = 0.0
 output_max = 1.0
+enable_soft_limiter = false
 detail_boost = 0.5
 detail_boost_bias = 0.7
+
+# No reference values exist for ACC in Settings.xml -- the original app never
+# supported ACC, so none of the fields below (including this one) are ported
+# from anywhere. Still just reasonable starting guesses.
+parked_strength = 1.0
+
+friction = 0.0
+parked_friction = 0.0
+wheel_centering_strength = 0.0
+center_while_racing = false
+center_while_parked = false
+soft_lock_strength = 0.0
+straight_line_stability = 0.0
+gear_change_vibrate_strength = 0.0
+abs_vibrate_strength = 0.0
+crash_protection_duration_s = 0.0
+crash_protection_force_reduction = 0.0
+crash_protection_longitudinal_g_threshold = 3.0
+crash_protection_lateral_g_threshold = 3.0
+curb_protection_duration_s = 0.0
+curb_protection_force_reduction = 0.0
+curb_protection_shock_velocity_threshold = 1.0
+
+# Shared (not per-sim) — drives understeer/oversteer/seat-of-pants constant-
+# force and vibration effects. All off by default in the original too
+# (SteeringEffects*Enabled=false everywhere in Settings.xml), but the
+# thresholds/strengths below are still ported from it in case you enable
+# these later — see docs/ARCHITECTURE.md for the compute_steering_effects
+# formula before tuning thresholds, since they aren't literal degrees/sec
+# despite the naming. Our config has no separate vibration-pattern/
+# constant-force-direction fields like the original does; where the original
+# had WheelVibrationPattern=None or WheelConstantForceDirection=None (i.e.
+# that half of the effect was inert even though a strength was set), the
+# corresponding strength below is ported as 0 rather than the inert number.
+[steering_effects]
+understeer_enabled = false
+understeer_min_threshold = 0.05
+understeer_max_threshold = 0.15
+# SteeringEffectsUndersteerWheelVibrationPattern=SineWave (active) -> 0.1.
+understeer_wheel_vibration_strength = 0.1
+# SteeringEffectsUndersteerWheelConstantForceDirection=None (inert) -> 0.
+understeer_wheel_constant_force_strength = 0.0
+
+oversteer_enabled = false
+oversteer_min_threshold = 0.0
+oversteer_max_threshold = 0.5
+# SteeringEffectsOversteerWheelVibrationPattern=None (inert) -> 0.
+oversteer_wheel_vibration_strength = 0.0
+# SteeringEffectsOversteerWheelConstantForceDirection=IncreaseForce (active) -> 0.1.
+oversteer_wheel_constant_force_strength = 0.1
+
+seat_of_pants_enabled = false
+seat_of_pants_algorithm = "yvelocityoverxvelocity"
+seat_of_pants_min_threshold = 0.0
+seat_of_pants_max_threshold = 10.0
+# SteeringEffectsSeatOfPantsWheelVibrationPattern=None (inert) -> 0.
+seat_of_pants_wheel_vibration_strength = 0.0
+# SteeringEffectsSeatOfPantsWheelConstantForceDirection=IncreaseForce (active) -> 0.1.
+seat_of_pants_wheel_constant_force_strength = 0.1

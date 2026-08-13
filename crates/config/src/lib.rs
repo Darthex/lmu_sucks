@@ -52,8 +52,39 @@ pub struct FfbConfig {
     pub output_curve: f64,
     pub output_min: f64,
     pub output_max: f64,
+    pub enable_soft_limiter: bool,
     pub detail_boost: f64,
     pub detail_boost_bias: f64,
+
+    /// Multiplies output while parked/stationary (1.0 = no change, <1.0 = softer while parked).
+    pub parked_strength: f64,
+
+    pub gear_change_vibrate_strength: f64,
+    pub abs_vibrate_strength: f64,
+
+    pub crash_protection_duration_s: f64,
+    pub crash_protection_force_reduction: f64,
+    pub crash_protection_longitudinal_g_threshold: f64,
+    pub crash_protection_lateral_g_threshold: f64,
+
+    pub curb_protection_duration_s: f64,
+    pub curb_protection_force_reduction: f64,
+    pub curb_protection_shock_velocity_threshold: f64,
+
+    /// Viscous friction opposing wheel motion while driving (fades to 0 while parked).
+    pub friction: f64,
+    /// Viscous friction opposing wheel motion while parked (fades to 0 while driving).
+    pub parked_friction: f64,
+
+    pub wheel_centering_strength: f64,
+    pub center_while_racing: bool,
+    pub center_while_parked: bool,
+
+    pub soft_lock_strength: f64,
+
+    /// LMU-only damper that suppresses wheel oscillation while driving
+    /// straight at speed. No effect for ACC.
+    pub straight_line_stability: f64,
 }
 
 impl FfbConfig {
@@ -69,12 +100,30 @@ impl FfbConfig {
         Self {
             algorithm: FfbAlgorithm::DetailBooster,
             wheel_rated_torque_nm: 2.9,
-            strength: 0.11,
+            strength: 0.1,
             output_curve: 1.0,
-            output_min: 0.0,
+            output_min: 0.1,
             output_max: 1.0,
+            enable_soft_limiter: true,
             detail_boost: 0.5,
-            detail_boost_bias: 0.7,
+            detail_boost_bias: 0.1,
+            parked_strength: 0.1,
+            gear_change_vibrate_strength: 0.1,
+            abs_vibrate_strength: 0.1,
+            crash_protection_duration_s: 1.0,
+            crash_protection_force_reduction: 0.95,
+            crash_protection_longitudinal_g_threshold: 8.0,
+            crash_protection_lateral_g_threshold: 6.0,
+            curb_protection_duration_s: 0.1,
+            curb_protection_force_reduction: 0.75,
+            curb_protection_shock_velocity_threshold: 0.5,
+            friction: 0.0,
+            parked_friction: 0.1,
+            wheel_centering_strength: 0.75,
+            center_while_racing: false,
+            center_while_parked: true,
+            soft_lock_strength: 0.25,
+            straight_line_stability: 1.0,
         }
     }
 
@@ -86,8 +135,26 @@ impl FfbConfig {
             output_curve: 1.0,
             output_min: 0.0,
             output_max: 1.0,
+            enable_soft_limiter: false,
             detail_boost: 0.5,
             detail_boost_bias: 0.7,
+            parked_strength: 1.0,
+            gear_change_vibrate_strength: 0.0,
+            abs_vibrate_strength: 0.0,
+            crash_protection_duration_s: 0.0,
+            crash_protection_force_reduction: 0.0,
+            crash_protection_longitudinal_g_threshold: 3.0,
+            crash_protection_lateral_g_threshold: 3.0,
+            curb_protection_duration_s: 0.0,
+            curb_protection_force_reduction: 0.0,
+            curb_protection_shock_velocity_threshold: 1.0,
+            friction: 0.0,
+            parked_friction: 0.0,
+            wheel_centering_strength: 0.0,
+            center_while_racing: false,
+            center_while_parked: false,
+            soft_lock_strength: 0.0,
+            straight_line_stability: 0.0,
         }
     }
 }
@@ -95,6 +162,62 @@ impl FfbConfig {
 impl Default for FfbConfig {
     fn default() -> Self {
         Self::default_for_lmu()
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SeatOfPantsAlgorithm {
+    YAcceleration,
+    YVelocity,
+    YVelocityOverXVelocity,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SteeringEffectsConfig {
+    pub understeer_enabled: bool,
+    pub understeer_min_threshold: f32,
+    pub understeer_max_threshold: f32,
+    pub understeer_wheel_vibration_strength: f32,
+    pub understeer_wheel_constant_force_strength: f32,
+
+    pub oversteer_enabled: bool,
+    pub oversteer_min_threshold: f32,
+    pub oversteer_max_threshold: f32,
+    pub oversteer_wheel_vibration_strength: f32,
+    pub oversteer_wheel_constant_force_strength: f32,
+
+    pub seat_of_pants_enabled: bool,
+    pub seat_of_pants_algorithm: SeatOfPantsAlgorithm,
+    pub seat_of_pants_min_threshold: f32,
+    pub seat_of_pants_max_threshold: f32,
+    pub seat_of_pants_wheel_vibration_strength: f32,
+    pub seat_of_pants_wheel_constant_force_strength: f32,
+}
+
+impl Default for SteeringEffectsConfig {
+    fn default() -> Self {
+        Self {
+            understeer_enabled: false,
+            understeer_min_threshold: 0.05,
+            understeer_max_threshold: 0.15,
+            understeer_wheel_vibration_strength: 0.1,
+            understeer_wheel_constant_force_strength: 0.0,
+
+            oversteer_enabled: false,
+            oversteer_min_threshold: 0.0,
+            oversteer_max_threshold: 0.5,
+            oversteer_wheel_vibration_strength: 0.0,
+            oversteer_wheel_constant_force_strength: 0.1,
+
+            seat_of_pants_enabled: false,
+            seat_of_pants_algorithm: SeatOfPantsAlgorithm::YVelocityOverXVelocity,
+            seat_of_pants_min_threshold: 0.0,
+            seat_of_pants_max_threshold: 10.0,
+            seat_of_pants_wheel_vibration_strength: 0.0,
+            seat_of_pants_wheel_constant_force_strength: 0.1,
+        }
     }
 }
 
@@ -107,6 +230,7 @@ pub struct AppConfig {
     pub ffb_lmu: FfbConfig,
     #[serde(default = "FfbConfig::default_for_acc")]
     pub ffb_acc: FfbConfig,
+    pub steering_effects: SteeringEffectsConfig,
 }
 
 impl Default for AppConfig {
@@ -116,6 +240,7 @@ impl Default for AppConfig {
             device_name_filter: None,
             ffb_lmu: FfbConfig::default_for_lmu(),
             ffb_acc: FfbConfig::default_for_acc(),
+            steering_effects: SteeringEffectsConfig::default(),
         }
     }
 }
